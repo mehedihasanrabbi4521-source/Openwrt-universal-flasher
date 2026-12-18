@@ -1,0 +1,78 @@
+name: build-from-zip
+on:
+  push:
+    paths: ['*.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unzip project
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter *.zip -File | Select-Object -First 1
+          if (-not $zip) { throw "No .zip found in the repository root" }
+          Expand-Archive $zip.FullName -DestinationPath _src -Force
+          $v = Get-ChildItem _src -Recurse -Filter version.json | Select-Object -First 1
+          if (-not $v) { throw "version.json not found inside the zip" }
+          "PROJ=$($v.DirectoryName -replace '\\','/')" >> $env:GITHUB_ENV
+
+      - name: Set update repository and install dependencies
+        shell: pwsh
+        run: |
+          cd $env:PROJ
+          python -c "import json,os;p='resources/update_config.json';c=json.load(open(p));c['repo']=os.environ['GITHUB_REPOSITORY'];json.dump(c,open(p,'w'))"
+          pip install -r requirements.txt pyinstaller
+
+      - name: Checks and tests (result is shown in the run summary)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cd $env:PROJ
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $failed = @()
+          python scripts/check_all.py;    if ($LASTEXITCODE) { $failed += "release gate" }
+          python scripts/static_check.py; if ($LASTEXITCODE) { $failed += "static check" }
+          python -m unittest discover -s tests -t . -v; if ($LASTEXITCODE) { $failed += "unit tests" }
+          if ($failed) { "### ⚠ FAILED: $($failed -join ', ')" >> $env:GITHUB_STEP_SUMMARY; exit 1 }
+          "### ✅ All checks and tests passed" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Build exe and installer
+        shell: pwsh
+        run: |
+          cd $env:PROJ
+          python -m PyInstaller build.spec --noconfirm
+          $v = (Get-Content version.json | ConvertFrom-Json).version
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$v" installer.iss
+          if ($LASTEXITCODE) { throw "installer build failed" }
+          Compress-Archive -Path dist\OpenWrtUniversalFlasher\* -DestinationPath "dist\OpenWrtUniversalFlasher-Portable-$v.zip"
+          Get-ChildItem dist\installer\*.exe, dist\*.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content dist\SHA256SUMS.txt
+
+      - name: Start-up test of the exe
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cd $env:PROJ
+          $p = Start-Process dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { "### ⚠ FAILED: app exited at start-up (code $($p.ExitCode))" >> $env:GITHUB_STEP_SUMMARY; throw "exited" }
+          Stop-Process $p -Force
+          "### ✅ App started successfully" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Publish pre-release (unsigned)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd $env:PROJ
+          $files = @(Get-ChildItem dist\installer\*.exe) + @(Get-ChildItem dist\*.zip) + @(Get-Item dist\SHA256SUMS.txt)
+          gh release create "build-${{ github.run_number }}" $files.FullName --repo $env:GITHUB_REPOSITORY --prerelease --title "Build ${{ github.run_number }} (unsigned)" --notes "Unsigned development build. Windows SmartScreen will warn: More info, then Run anyway."
