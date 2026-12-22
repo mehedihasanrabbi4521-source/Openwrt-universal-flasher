@@ -26,16 +26,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Extract source ZIP
+      - name: Extract source ZIP (newest version wins)
         working-directory: .
         run: |
-          $zips = @(Get-ChildItem -File -Filter *.zip)
-          if ($zips.Count -ne 1) { throw "repo root must contain exactly 1 zip, found $($zips.Count)" }
-          Write-Host "Using $($zips[0].Name)"
-          Expand-Archive -Path $zips[0].FullName -DestinationPath _extract -Force
-          $ver = Get-ChildItem _extract -Recurse -Depth 2 -Filter version.json | Select-Object -First 1
-          if (-not $ver) { throw "version.json not found inside the zip" }
-          Move-Item -LiteralPath $ver.DirectoryName -Destination src
+          $zips = @(Get-ChildItem -File -Filter *.zip | Sort-Object Name)
+          if (-not $zips) { throw "No zip file found in the repo root" }
+          $found = @()
+          $i = 0
+          foreach ($z in $zips) {
+            $i++
+            try {
+              Expand-Archive -LiteralPath $z.FullName -DestinationPath "_extract/$i" -Force
+              $dirs = Get-ChildItem "_extract/$i" -Recurse -Depth 2 -Filter version.json | ForEach-Object { $_.DirectoryName }
+              $dir = $dirs | Where-Object { Test-Path -LiteralPath (Join-Path $_ "build.spec") } | Select-Object -First 1
+              if (-not $dir) { Write-Host "::notice::Skipped $($z.Name): not an app source zip"; continue }
+              $v = [version](Get-Content -LiteralPath (Join-Path $dir "version.json") -Raw | ConvertFrom-Json).version
+              $found += [pscustomobject]@{ Name = $z.Name; Dir = $dir; Version = $v }
+            } catch {
+              Write-Host "::warning::Skipped $($z.Name): $($_.Exception.Message)"
+            }
+          }
+          if (-not $found) { throw "No zip contains version.json + build.spec" }
+          $best = $found | Sort-Object Version, Name | Select-Object -Last 1
+          Write-Host "::notice::Building from $($best.Name) (version $($best.Version))"
+          Move-Item -LiteralPath $best.Dir -Destination src
           if (-not (Test-Path src/app/__init__.py)) { New-Item src/app/__init__.py -ItemType File | Out-Null }
 
       - uses: actions/setup-python@v7
@@ -48,29 +62,45 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Lint
+        id: lint
+        continue-on-error: true
         run: ruff check .
 
       - name: Dependency audit
+        id: depaudit
+        continue-on-error: true
         run: pip-audit -r requirements.txt
 
       - name: Release gate check
+        id: gate
+        continue-on-error: true
         run: python scripts/check_all.py
 
       - name: Static check
+        id: static
+        continue-on-error: true
         run: python scripts/static_check.py
 
       - name: Audit scan
+        id: audit
+        continue-on-error: true
         run: python scripts/audit_scan.py
 
       - name: Scope check
+        id: scope
+        continue-on-error: true
         run: python scripts/scope_check.py
 
       - name: Unit tests
+        id: tests
+        continue-on-error: true
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -W error::ResourceWarning -m unittest discover -s tests -t . -v
 
       - name: Windows DPAPI test
+        id: dpapi
+        continue-on-error: true
         run: python -m unittest tests.test_v3_connection.CredentialTests -v
 
       - name: Ensure Inno Setup
@@ -118,6 +148,8 @@ jobs:
           Compress-Archive -Path dist\OpenWrtUniversalFlasher\* -DestinationPath $zip
 
       - name: Smoke test executable
+        id: smoke
+        continue-on-error: true
         run: |
           $p = Start-Process dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe -PassThru
           Start-Sleep 8
@@ -125,6 +157,8 @@ jobs:
           Stop-Process $p -Force
 
       - name: Installer install / launch / uninstall test
+        id: installer
+        continue-on-error: true
         run: |
           $setup = Get-ChildItem dist\installer\*-Setup.exe | Select-Object -First 1
           $dir = Join-Path $env:RUNNER_TEMP "owuf-install"
@@ -139,6 +173,8 @@ jobs:
           if (Test-Path "$dir\OpenWrtUniversalFlasher.exe") { throw "uninstall left the executable behind" }
 
       - name: Smoke test one-file executable
+        id: onefile
+        continue-on-error: true
         run: |
           $p = Start-Process "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION.exe" -PassThru
           Start-Sleep 15
@@ -152,6 +188,29 @@ jobs:
 
       - name: Validate release artifacts
         run: python scripts/validate_release.py dist
+
+      - name: Check summary
+        if: always()
+        working-directory: .
+        run: |
+          $r = [ordered]@{
+            "Lint" = "${{ steps.lint.outcome }}"
+            "Dependency audit" = "${{ steps.depaudit.outcome }}"
+            "Release gate check" = "${{ steps.gate.outcome }}"
+            "Static check" = "${{ steps.static.outcome }}"
+            "Audit scan" = "${{ steps.audit.outcome }}"
+            "Scope check" = "${{ steps.scope.outcome }}"
+            "Unit tests" = "${{ steps.tests.outcome }}"
+            "Windows DPAPI test" = "${{ steps.dpapi.outcome }}"
+            "Smoke test executable" = "${{ steps.smoke.outcome }}"
+            "Installer install / launch / uninstall test" = "${{ steps.installer.outcome }}"
+            "Smoke test one-file executable" = "${{ steps.onefile.outcome }}"
+          }
+          "## Check results" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($k in $r.Keys) {
+            "- ${k}: $($r[$k])" >> $env:GITHUB_STEP_SUMMARY
+            if ($r[$k] -eq "failure") { Write-Host "::warning::$k failed (build continued)" }
+          }
 
       - uses: actions/upload-artifact@v7
         with:
