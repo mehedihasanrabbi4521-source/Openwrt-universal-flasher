@@ -1,78 +1,306 @@
-name: build-from-zip
+
+name: OpenWrt Universal Flasher - Windows Build
+
 on:
   push:
-    paths: ['*.zip']
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
 permissions:
   contents: write
+
+concurrency:
+  group: owuf-windows-build
+  cancel-in-progress: false
+
 jobs:
   build:
+    name: Build and Release Windows Application
     runs-on: windows-latest
+    timeout-minutes: 60
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.12'
+          cache: pip
 
-      - name: Unzip project
+      - name: Locate and extract project ZIP
         shell: pwsh
         run: |
-          $zip = Get-ChildItem -Path . -Filter *.zip -File | Select-Object -First 1
-          if (-not $zip) { throw "No .zip found in the repository root" }
-          Expand-Archive $zip.FullName -DestinationPath _src -Force
-          $v = Get-ChildItem _src -Recurse -Filter version.json | Select-Object -First 1
-          if (-not $v) { throw "version.json not found inside the zip" }
-          "PROJ=$($v.DirectoryName -replace '\\','/')" >> $env:GITHUB_ENV
+          $zips = @(Get-ChildItem -Path . -Filter *.zip -File)
 
-      - name: Set update repository and install dependencies
+          if ($zips.Count -ne 1) {
+            throw "Expected exactly one project ZIP in repository root. Found: $($zips.Count)"
+          }
+
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath "_source" -Force
+
+          $versions = @(Get-ChildItem "_source" -Recurse -File -Filter version.json |
+            Where-Object {
+              (Test-Path (Join-Path $_.DirectoryName "build.spec")) -and
+              (Test-Path (Join-Path $_.DirectoryName "installer.iss")) -and
+              (Test-Path (Join-Path $_.DirectoryName "requirements-dev.txt"))
+            })
+
+          if ($versions.Count -ne 1) {
+            throw "Could not uniquely identify the project root."
+          }
+
+          $project = $versions[0].DirectoryName
+          "PROJECT_DIR=$project" >> $env:GITHUB_ENV
+
+          Write-Host "Project directory: $project"
+
+      - name: Install Python dependencies
         shell: pwsh
         run: |
-          cd $env:PROJ
-          python -c "import json,os;p='resources/update_config.json';c=json.load(open(p));c['repo']=os.environ['GITHUB_REPOSITORY'];json.dump(c,open(p,'w'))"
-          pip install -r requirements.txt pyinstaller
+          Set-Location $env:PROJECT_DIR
 
-      - name: Checks and tests (result is shown in the run summary)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          cd $env:PROJ
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $failed = @()
-          python scripts/check_all.py;    if ($LASTEXITCODE) { $failed += "release gate" }
-          python scripts/static_check.py; if ($LASTEXITCODE) { $failed += "static check" }
-          python -m unittest discover -s tests -t . -v; if ($LASTEXITCODE) { $failed += "unit tests" }
-          if ($failed) { "### ⚠ FAILED: $($failed -join ', ')" >> $env:GITHUB_STEP_SUMMARY; exit 1 }
-          "### ✅ All checks and tests passed" >> $env:GITHUB_STEP_SUMMARY
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
 
-      - name: Build exe and installer
+      - name: Configure update repository
         shell: pwsh
         run: |
-          cd $env:PROJ
-          python -m PyInstaller build.spec --noconfirm
-          $v = (Get-Content version.json | ConvertFrom-Json).version
+          Set-Location $env:PROJECT_DIR
+
+          $repo = "${{ github.repository }}"
+          python -c "import json,sys; p='resources/update_config.json'; c=json.load(open(p,encoding='utf-8')); c['repo']=sys.argv[1]; json.dump(c,open(p,'w',encoding='utf-8'),indent=2)" "$repo"
+
+      - name: Ruff lint
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          ruff check .
+
+      - name: Dependency security audit
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          pip-audit -r requirements.txt
+
+      - name: Release gate
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          python scripts/check_all.py
+
+      - name: Static analysis
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          python scripts/static_check.py
+          if ($LASTEXITCODE -ne 0) { throw "Static check failed" }
+
+          python scripts/scope_check.py
+          if ($LASTEXITCODE -ne 0) { throw "Scope check failed" }
+
+          python scripts/audit_scan.py
+          if ($LASTEXITCODE -ne 0) { throw "Security audit scan failed" }
+
+      - name: Run complete unit test suite
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          python -W error::ResourceWarning -m unittest discover -s tests -t . -v
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unit tests failed"
+          }
+
+      - name: Windows DPAPI tests
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          python -m unittest tests.test_v3_connection.CredentialTests -v
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows DPAPI tests failed"
+          }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=$v" installer.iss
-          if ($LASTEXITCODE) { throw "installer build failed" }
-          Compress-Archive -Path dist\OpenWrtUniversalFlasher\* -DestinationPath "dist\OpenWrtUniversalFlasher-Portable-$v.zip"
-          Get-ChildItem dist\installer\*.exe, dist\*.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content dist\SHA256SUMS.txt
 
-      - name: Start-up test of the exe
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup installation failed"
+          }
+
+      - name: Build Windows applications
         shell: pwsh
-        continue-on-error: true
         run: |
-          cd $env:PROJ
-          $p = Start-Process dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe -PassThru
-          Start-Sleep 10
-          if ($p.HasExited) { "### ⚠ FAILED: app exited at start-up (code $($p.ExitCode))" >> $env:GITHUB_STEP_SUMMARY; throw "exited" }
-          Stop-Process $p -Force
-          "### ✅ App started successfully" >> $env:GITHUB_STEP_SUMMARY
+          Set-Location $env:PROJECT_DIR
 
-      - name: Publish pre-release (unsigned)
+          python scripts/make_version_info.py
+          if ($LASTEXITCODE -ne 0) { throw "Version information generation failed" }
+
+          python -m PyInstaller build.spec --noconfirm --clean
+          if ($LASTEXITCODE -ne 0) { throw "Portable application build failed" }
+
+          python -m PyInstaller build-onefile.spec --noconfirm --clean
+          if ($LASTEXITCODE -ne 0) { throw "Standalone EXE build failed" }
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+
+          & $iscc "/DAppVersion=$v" installer.iss
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows installer build failed"
+          }
+
+          $portable = "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+
+          Compress-Archive `
+            -Path "dist\OpenWrtUniversalFlasher\*" `
+            -DestinationPath $portable `
+            -CompressionLevel Optimal
+
+          if (-not (Test-Path "dist\OpenWrt-Universal-Flasher-$v.exe")) {
+            throw "Standalone EXE missing"
+          }
+
+          if (-not (Test-Path $portable)) {
+            throw "Portable ZIP missing"
+          }
+
+          if (-not (Test-Path "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe")) {
+            throw "Installer missing"
+          }
+
+      - name: Test portable application startup
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $exe = "dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe"
+
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 10
+
+          if ($p.HasExited) {
+            throw "Portable application startup failed. Exit code: $($p.ExitCode)"
+          }
+
+          Stop-Process -Id $p.Id -Force
+
+      - name: Test standalone application startup
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $exe = "dist\OpenWrt-Universal-Flasher-$v.exe"
+
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 15
+
+          if ($p.HasExited) {
+            throw "Standalone application startup failed. Exit code: $($p.ExitCode)"
+          }
+
+          Stop-Process -Id $p.Id -Force
+
+      - name: Generate update manifest and checksums
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
+          $installer = "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+
+          python scripts/make_update_manifest.py "$installer" "${{ github.repository }}" dist/latest.json
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Update manifest generation failed"
+          }
+
+          $artifacts = @(
+            Get-Item $installer
+            Get-Item "dist\OpenWrt-Universal-Flasher-$v.exe"
+            Get-Item "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+          )
+
+          $lines = foreach ($file in $artifacts) {
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($file.Name)"
+          }
+
+          $lines | Set-Content "dist\SHA256SUMS.txt" -Encoding ascii
+
+          python scripts/validate_release.py dist
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release validation failed"
+          }
+
+      - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd $env:PROJ
-          $files = @(Get-ChildItem dist\installer\*.exe) + @(Get-ChildItem dist\*.zip) + @(Get-Item dist\SHA256SUMS.txt)
-          gh release create "build-${{ github.run_number }}" $files.FullName --repo $env:GITHUB_REPOSITORY --prerelease --title "Build ${{ github.run_number }} (unsigned)" --notes "Unsigned development build. Windows SmartScreen will warn: More info, then Run anyway."
+          Set-Location $env:PROJECT_DIR
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $tag = "v$v"
+
+          $files = @(
+            "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+            "dist\OpenWrt-Universal-Flasher-$v.exe"
+            "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+            "dist\latest.json"
+            "dist\SHA256SUMS.txt"
+          )
+
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) {
+              throw "Release artifact missing: $file"
+            }
+          }
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --repo $env:GITHUB_REPOSITORY --clobber
+          }
+          else {
+            gh release create $tag $files `
+              --repo $env:GITHUB_REPOSITORY `
+              --title "OpenWrt Universal Flasher $v" `
+              --notes "Windows x64 release. See SHA256SUMS.txt for artifact verification."
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub release publishing failed"
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-Universal-Flasher-Windows-${{ github.run_number }}
+          path: |
+            ${{ env.PROJECT_DIR }}/dist/installer/*.exe
+            ${{ env.PROJECT_DIR }}/dist/OpenWrt-Universal-Flasher-*.exe
+            ${{ env.PROJECT_DIR }}/dist/OpenWrt-Universal-Flasher-*.zip
+            ${{ env.PROJECT_DIR }}/dist/latest.json
+            ${{ env.PROJECT_DIR }}/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
