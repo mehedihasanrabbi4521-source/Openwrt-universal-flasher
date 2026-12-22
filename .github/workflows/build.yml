@@ -1,5 +1,5 @@
 
-name: OpenWrt Universal Flasher - Build and Release
+name: Build and Release Windows Application
 
 on:
   push:
@@ -21,6 +21,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
 
+    env:
+      CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      CERT_PW: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,13 +34,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Detect newest project version
+      # Select the highest valid project version from all ZIP files.
+      - name: Detect and extract latest project ZIP
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem -Path . -Filter '*.zip' -File)
 
           if ($zips.Count -eq 0) {
-            throw "No project ZIP files found."
+            throw "No ZIP files found in repository root."
           }
 
           $probe = @'
@@ -97,12 +102,12 @@ jobs:
           $candidates = @()
 
           foreach ($zip in $zips) {
-            Write-Host "Inspecting: $($zip.Name)"
+            Write-Host "Inspecting $($zip.Name)"
 
             $result = & python -c $probe $zip.FullName
 
             if ($LASTEXITCODE -ne 0) {
-              throw "Failed to inspect ZIP: $($zip.Name)"
+              throw "ZIP inspection failed: $($zip.Name)"
             }
 
             try {
@@ -119,19 +124,18 @@ jobs:
                 Root = $data.root
               }
 
-              Write-Host "Valid project version: $($data.version)"
+              Write-Host "Valid project: $($data.version)"
             }
             else {
-              Write-Host "Skipping unrelated ZIP: $($zip.Name)"
+              Write-Host "Ignoring unrelated ZIP: $($zip.Name)"
             }
           }
 
           if ($candidates.Count -eq 0) {
-            throw "No valid OpenWrt Universal Flasher ZIP found."
+            throw "No valid project ZIP found."
           }
 
           $ordered = @($candidates | Sort-Object Version -Descending)
-
           $selected = $ordered[0]
 
           $duplicates = @(
@@ -141,13 +145,11 @@ jobs:
           )
 
           if ($duplicates.Count -gt 1) {
-            throw "Multiple ZIP files contain version $($selected.Version). Keep only one ZIP for each version."
+            throw "Duplicate project version found: $($selected.Version)"
           }
 
-          Write-Host "================================"
-          Write-Host "SELECTED VERSION: $($selected.Version)"
-          Write-Host "SELECTED ZIP: $($selected.File.Name)"
-          Write-Host "================================"
+          Write-Host "Selected ZIP: $($selected.File.Name)"
+          Write-Host "Selected version: $($selected.Version)"
 
           New-Item -ItemType Directory -Path "_source" -Force | Out-Null
 
@@ -160,11 +162,52 @@ jobs:
           $project = Join-Path "_source" $relativeRoot
 
           if (-not (Test-Path (Join-Path $project "version.json"))) {
-            throw "Extracted project validation failed."
+            throw "Extracted project is invalid."
           }
 
           "PROJECT_DIR=$((Resolve-Path $project).Path)" >> $env:GITHUB_ENV
           "APP_VERSION=$($selected.Version)" >> $env:GITHUB_ENV
+
+      # Fix exactly the duplicate imports reported by Ruff.
+      - name: Fix v3.6.0 duplicate test imports
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $file = "tests/test_v36_device_states.py"
+
+          if (-not (Test-Path $file)) {
+            throw "Expected test file missing: $file"
+          }
+
+          @'
+          from pathlib import Path
+
+          p = Path("tests/test_v36_device_states.py")
+          source = p.read_text(encoding="utf-8-sig")
+
+          duplicate = "        import json, tempfile\n"
+
+          count = source.count(duplicate)
+
+          if count != 2:
+              raise SystemExit(
+                  f"Expected 2 duplicate import lines, found {count}. "
+                  "Source differs from the inspected v3.6.0 ZIP."
+              )
+
+          source = source.replace(duplicate, "")
+
+          p.write_text(source, encoding="utf-8")
+
+          print("Removed exactly two redundant import statements.")
+          '@ | Set-Content -Path "$env:RUNNER_TEMP\fix_imports.py" -Encoding utf8
+
+          python "$env:RUNNER_TEMP\fix_imports.py"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Duplicate import correction failed."
+          }
 
       - name: Install Python dependencies
         shell: pwsh
@@ -172,6 +215,10 @@ jobs:
           Set-Location $env:PROJECT_DIR
 
           python -m pip install --upgrade pip
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Pip upgrade failed."
+          }
 
           python -m pip install -r requirements-dev.txt
 
@@ -209,7 +256,7 @@ jobs:
           pip-audit -r requirements.txt
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Dependency audit failed."
+            throw "Dependency security audit failed."
           }
 
       - name: Release gate
@@ -342,16 +389,72 @@ jobs:
             throw "Installer executable missing."
           }
 
+      - name: Sign Windows executables (optional)
+        id: sign
+        shell: pwsh
+        run: |
+          if (-not $env:CERT_B64) {
+            "signed=false" >> $env:GITHUB_OUTPUT
+            Write-Host "No signing certificate configured. Build will remain unsigned."
+            exit 0
+          }
+
+          if (-not $env:CERT_PW) {
+            throw "Certificate password is missing."
+          }
+
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+
+          [IO.File]::WriteAllBytes(
+            $pfx,
+            [Convert]::FromBase64String($env:CERT_B64)
+          )
+
+          try {
+            $st = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+              -Recurse -Filter signtool.exe |
+              Where-Object { $_.FullName -like "*x64*" } |
+              Select-Object -Last 1
+
+            if (-not $st) {
+              throw "SignTool not found."
+            }
+
+            $files = @(
+              Get-ChildItem "dist\installer\*.exe"
+              Get-Item "dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe"
+              Get-Item "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION.exe"
+            )
+
+            foreach ($f in $files) {
+              & $st.FullName sign /f $pfx /p $env:CERT_PW /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f.FullName
+
+              if ($LASTEXITCODE -ne 0) {
+                throw "Signing failed: $($f.Name)"
+              }
+
+              & $st.FullName verify /pa $f.FullName
+
+              if ($LASTEXITCODE -ne 0) {
+                throw "Signature verification failed: $($f.Name)"
+              }
+            }
+
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
+          "signed=true" >> $env:GITHUB_OUTPUT
+
       - name: Create portable ZIP
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $source = "dist\OpenWrtUniversalFlasher"
           $output = "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION-Portable.zip"
 
           Compress-Archive `
-            -Path "$source\*" `
+            -Path "dist\OpenWrtUniversalFlasher\*" `
             -DestinationPath $output `
             -CompressionLevel Optimal `
             -Force
@@ -360,7 +463,7 @@ jobs:
             throw "Portable ZIP creation failed."
           }
 
-      - name: Test portable application
+      - name: Smoke test portable application
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
@@ -372,7 +475,7 @@ jobs:
           Start-Sleep -Seconds 8
 
           if ($p.HasExited) {
-            throw "Portable application failed to start. Exit code: $($p.ExitCode)"
+            throw "Portable application exited. Code: $($p.ExitCode)"
           }
 
           Stop-Process -Id $p.Id -Force
@@ -386,15 +489,15 @@ jobs:
 
           $dir = Join-Path $env:RUNNER_TEMP "owuf-install"
 
-          $p = Start-Process $setup -ArgumentList @(
+          $install = Start-Process $setup -ArgumentList @(
             "/VERYSILENT",
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/DIR=$dir"
           ) -Wait -PassThru
 
-          if ($p.ExitCode -ne 0) {
-            throw "Installer failed: $($p.ExitCode)"
+          if ($install.ExitCode -ne 0) {
+            throw "Installer failed: $($install.ExitCode)"
           }
 
           $installed = Join-Path $dir "OpenWrtUniversalFlasher.exe"
@@ -403,15 +506,15 @@ jobs:
             throw "Installed executable missing."
           }
 
-          $app = Start-Process $installed -PassThru
+          $p = Start-Process $installed -PassThru
 
           Start-Sleep -Seconds 8
 
-          if ($app.HasExited) {
+          if ($p.HasExited) {
             throw "Installed application failed to start."
           }
 
-          Stop-Process -Id $app.Id -Force
+          Stop-Process -Id $p.Id -Force
 
           $uninstaller = Join-Path $dir "unins000.exe"
 
@@ -419,17 +522,21 @@ jobs:
             throw "Uninstaller missing."
           }
 
-          Start-Process $uninstaller -ArgumentList @(
+          $uninstall = Start-Process $uninstaller -ArgumentList @(
             "/VERYSILENT",
             "/SUPPRESSMSGBOXES",
             "/NORESTART"
-          ) -Wait
+          ) -Wait -PassThru
+
+          if ($uninstall.ExitCode -ne 0) {
+            throw "Uninstaller failed."
+          }
 
           if (Test-Path $installed) {
             throw "Uninstallation validation failed."
           }
 
-      - name: Test standalone executable
+      - name: Smoke test standalone executable
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
@@ -441,7 +548,7 @@ jobs:
           Start-Sleep -Seconds 15
 
           if ($p.HasExited) {
-            throw "Standalone application failed to start. Exit code: $($p.ExitCode)"
+            throw "Standalone application exited. Code: $($p.ExitCode)"
           }
 
           Stop-Process -Id $p.Id -Force
@@ -460,6 +567,10 @@ jobs:
 
           if ($LASTEXITCODE -ne 0) {
             throw "Update manifest generation failed."
+          }
+
+          if (-not (Test-Path "dist\latest.json")) {
+            throw "Update manifest missing."
           }
 
       - name: Generate SHA256 checksums
@@ -495,7 +606,7 @@ jobs:
           python scripts/validate_release.py dist
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Release validation failed."
+            throw "Release artifact validation failed."
           }
 
       - name: Publish GitHub release
@@ -516,12 +627,6 @@ jobs:
             "dist\SHA256SUMS.txt"
           )
 
-          foreach ($file in $files) {
-            if (-not (Test-Path $file)) {
-              throw "Missing release artifact: $file"
-            }
-          }
-
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
 
           if ($LASTEXITCODE -eq 0) {
@@ -533,7 +638,7 @@ jobs:
             gh release create $tag $files `
               --repo $env:GITHUB_REPOSITORY `
               --title "OpenWrt Universal Flasher $v" `
-              --notes "Windows x64 release. See SHA256SUMS.txt for verification."
+              --notes "Windows x64 release. See SHA256SUMS.txt for SHA256 verification."
           }
 
           if ($LASTEXITCODE -ne 0) {
