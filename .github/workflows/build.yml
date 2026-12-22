@@ -1,5 +1,5 @@
 
-name: OpenWrt Universal Flasher - Windows Build
+name: OpenWrt Universal Flasher - Build and Release
 
 on:
   push:
@@ -12,14 +12,14 @@ permissions:
   contents: write
 
 concurrency:
-  group: owuf-windows-build
+  group: owuf-release-build
   cancel-in-progress: false
 
 jobs:
   build:
     name: Build and Release Windows Application
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -29,34 +29,43 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: pip
 
       - name: Locate and extract project ZIP
         shell: pwsh
         run: |
-          $zips = @(Get-ChildItem -Path . -Filter *.zip -File)
+          $zips = @(Get-ChildItem -Path . -Filter '*.zip' -File)
 
           if ($zips.Count -ne 1) {
-            throw "Expected exactly one project ZIP in repository root. Found: $($zips.Count)"
+            throw "Expected exactly one ZIP in repository root. Found: $($zips.Count)"
           }
 
           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath "_source" -Force
 
-          $versions = @(Get-ChildItem "_source" -Recurse -File -Filter version.json |
+          $projects = @(
+            Get-ChildItem "_source" -Recurse -File -Filter "version.json" |
             Where-Object {
+              (Test-Path (Join-Path $_.DirectoryName "requirements.txt")) -and
+              (Test-Path (Join-Path $_.DirectoryName "requirements-dev.txt")) -and
               (Test-Path (Join-Path $_.DirectoryName "build.spec")) -and
-              (Test-Path (Join-Path $_.DirectoryName "installer.iss")) -and
-              (Test-Path (Join-Path $_.DirectoryName "requirements-dev.txt"))
-            })
+              (Test-Path (Join-Path $_.DirectoryName "build-onefile.spec")) -and
+              (Test-Path (Join-Path $_.DirectoryName "installer.iss"))
+            }
+          )
 
-          if ($versions.Count -ne 1) {
+          if ($projects.Count -ne 1) {
             throw "Could not uniquely identify the project root."
           }
 
-          $project = $versions[0].DirectoryName
+          $project = $projects[0].DirectoryName
+
           "PROJECT_DIR=$project" >> $env:GITHUB_ENV
 
-          Write-Host "Project directory: $project"
+          Write-Host "Project found: $project"
+
+          $version = Get-Content (Join-Path $project "version.json") -Raw |
+            ConvertFrom-Json
+
+          Write-Host "Project version: $($version.version)"
 
       - name: Install Python dependencies
         shell: pwsh
@@ -64,7 +73,12 @@ jobs:
           Set-Location $env:PROJECT_DIR
 
           python -m pip install --upgrade pip
+
           python -m pip install -r requirements-dev.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Dependency installation failed"
+          }
 
       - name: Configure update repository
         shell: pwsh
@@ -72,40 +86,67 @@ jobs:
           Set-Location $env:PROJECT_DIR
 
           $repo = "${{ github.repository }}"
+
           python -c "import json,sys; p='resources/update_config.json'; c=json.load(open(p,encoding='utf-8')); c['repo']=sys.argv[1]; json.dump(c,open(p,'w',encoding='utf-8'),indent=2)" "$repo"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Update repository configuration failed"
+          }
 
       - name: Ruff lint
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
+
           ruff check .
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ruff lint failed"
+          }
 
       - name: Dependency security audit
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
+
           pip-audit -r requirements.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Dependency security audit failed"
+          }
 
       - name: Release gate
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
+
           python scripts/check_all.py
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release gate failed"
+          }
 
       - name: Static analysis
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
-          python scripts/static_check.py
-          if ($LASTEXITCODE -ne 0) { throw "Static check failed" }
 
-          python scripts/scope_check.py
-          if ($LASTEXITCODE -ne 0) { throw "Scope check failed" }
+          python scripts/static_check.py
+          if ($LASTEXITCODE -ne 0) {
+            throw "Static check failed"
+          }
 
           python scripts/audit_scan.py
-          if ($LASTEXITCODE -ne 0) { throw "Security audit scan failed" }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Security audit scan failed"
+          }
 
-      - name: Run complete unit test suite
+          python scripts/scope_check.py
+          if ($LASTEXITCODE -ne 0) {
+            throw "Scope check failed"
+          }
+
+      - name: Run complete unit tests
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
@@ -142,19 +183,53 @@ jobs:
             throw "Inno Setup installation failed"
           }
 
-      - name: Build Windows applications
+      - name: Generate version information
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
 
           python scripts/make_version_info.py
-          if ($LASTEXITCODE -ne 0) { throw "Version information generation failed" }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Version information generation failed"
+          }
+
+      - name: Build portable application
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
 
           python -m PyInstaller build.spec --noconfirm --clean
-          if ($LASTEXITCODE -ne 0) { throw "Portable application build failed" }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Portable build failed"
+          }
+
+          if (-not (Test-Path "dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe")) {
+            throw "Portable executable missing"
+          }
+
+      - name: Build standalone executable
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
 
           python -m PyInstaller build-onefile.spec --noconfirm --clean
-          if ($LASTEXITCODE -ne 0) { throw "Standalone EXE build failed" }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Standalone build failed"
+          }
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
+          if (-not (Test-Path "dist\OpenWrt-Universal-Flasher-$v.exe")) {
+            throw "Standalone executable missing"
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
 
           $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
 
@@ -163,29 +238,36 @@ jobs:
           & $iscc "/DAppVersion=$v" installer.iss
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Windows installer build failed"
+            throw "Inno Setup compilation failed"
           }
 
-          $portable = "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+          $setup = "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
 
-          Compress-Archive `
-            -Path "dist\OpenWrtUniversalFlasher\*" `
-            -DestinationPath $portable `
-            -CompressionLevel Optimal
-
-          if (-not (Test-Path "dist\OpenWrt-Universal-Flasher-$v.exe")) {
-            throw "Standalone EXE missing"
+          if (-not (Test-Path $setup)) {
+            throw "Installer executable missing"
           }
 
-          if (-not (Test-Path $portable)) {
-            throw "Portable ZIP missing"
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
+          $source = "dist\OpenWrtUniversalFlasher"
+          $output = "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+
+          if (-not (Test-Path $source)) {
+            throw "Portable directory missing"
           }
 
-          if (-not (Test-Path "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe")) {
-            throw "Installer missing"
+          Compress-Archive -Path "$source\*" -DestinationPath $output -CompressionLevel Optimal -Force
+
+          if (-not (Test-Path $output)) {
+            throw "Portable ZIP creation failed"
           }
 
-      - name: Test portable application startup
+      - name: Smoke test portable application
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
@@ -193,63 +275,138 @@ jobs:
           $exe = "dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe"
 
           $p = Start-Process $exe -PassThru
+
           Start-Sleep -Seconds 10
 
           if ($p.HasExited) {
-            throw "Portable application startup failed. Exit code: $($p.ExitCode)"
+            throw "Portable application failed to start. Exit code: $($p.ExitCode)"
           }
 
           Stop-Process -Id $p.Id -Force
 
-      - name: Test standalone application startup
+      - name: Validate installer installation and removal
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
 
           $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
+          $setup = "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+
+          $dir = Join-Path $env:RUNNER_TEMP "owuf-install"
+
+          Start-Process $setup -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/DIR=$dir"
+          ) -Wait
+
+          $installed = Join-Path $dir "OpenWrtUniversalFlasher.exe"
+
+          if (-not (Test-Path $installed)) {
+            throw "Installed executable missing"
+          }
+
+          $p = Start-Process $installed -PassThru
+
+          Start-Sleep -Seconds 8
+
+          if ($p.HasExited) {
+            throw "Installed application failed to start"
+          }
+
+          Stop-Process -Id $p.Id -Force
+
+          $uninstaller = Join-Path $dir "unins000.exe"
+
+          if (-not (Test-Path $uninstaller)) {
+            throw "Uninstaller missing"
+          }
+
+          Start-Process $uninstaller -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ) -Wait
+
+          if (Test-Path $installed) {
+            throw "Uninstallation validation failed"
+          }
+
+      - name: Smoke test standalone executable
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
           $exe = "dist\OpenWrt-Universal-Flasher-$v.exe"
 
           $p = Start-Process $exe -PassThru
+
           Start-Sleep -Seconds 15
 
           if ($p.HasExited) {
-            throw "Standalone application startup failed. Exit code: $($p.ExitCode)"
+            throw "Standalone application failed to start. Exit code: $($p.ExitCode)"
           }
 
           Stop-Process -Id $p.Id -Force
 
-      - name: Generate update manifest and checksums
+      - name: Generate update manifest
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $repo = "${{ github.repository }}"
 
-          $installer = "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+          $installer = Get-Item "dist\installer\*-Setup.exe"
 
-          python scripts/make_update_manifest.py "$installer" "${{ github.repository }}" dist/latest.json
+          if (-not $installer) {
+            throw "Installer not found"
+          }
+
+          python scripts/make_update_manifest.py $installer.FullName $repo dist/latest.json
 
           if ($LASTEXITCODE -ne 0) {
             throw "Update manifest generation failed"
           }
 
-          $artifacts = @(
-            Get-Item $installer
-            Get-Item "dist\OpenWrt-Universal-Flasher-$v.exe"
-            Get-Item "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
+          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+
+          $files = @(
+            "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+            "dist\OpenWrt-Universal-Flasher-$v.exe"
+            "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
           )
 
-          $lines = foreach ($file in $artifacts) {
-            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($file.Name)"
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) {
+              throw "Missing release file: $file"
+            }
+          }
+
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            "$hash  $([System.IO.Path]::GetFileName($file))"
           }
 
           $lines | Set-Content "dist\SHA256SUMS.txt" -Encoding ascii
 
+      - name: Validate release artifacts
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+
           python scripts/validate_release.py dist
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Release validation failed"
+            throw "Release artifact validation failed"
           }
 
       - name: Publish GitHub release
@@ -272,7 +429,7 @@ jobs:
 
           foreach ($file in $files) {
             if (-not (Test-Path $file)) {
-              throw "Release artifact missing: $file"
+              throw "Release file missing: $file"
             }
           }
 
@@ -285,7 +442,7 @@ jobs:
             gh release create $tag $files `
               --repo $env:GITHUB_REPOSITORY `
               --title "OpenWrt Universal Flasher $v" `
-              --notes "Windows x64 release. See SHA256SUMS.txt for artifact verification."
+              --notes "Windows x64 release. See SHA256SUMS.txt for SHA256 verification."
           }
 
           if ($LASTEXITCODE -ne 0) {
