@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: owuf-release-build
+  group: owuf-windows-build
   cancel-in-progress: false
 
 jobs:
@@ -30,42 +30,141 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Locate and extract project ZIP
+      - name: Detect newest project version
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem -Path . -Filter '*.zip' -File)
 
-          if ($zips.Count -ne 1) {
-            throw "Expected exactly one ZIP in repository root. Found: $($zips.Count)"
+          if ($zips.Count -eq 0) {
+            throw "No project ZIP files found."
           }
 
-          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath "_source" -Force
+          $probe = @'
+          import sys, json, zipfile, re
 
-          $projects = @(
-            Get-ChildItem "_source" -Recurse -File -Filter "version.json" |
-            Where-Object {
-              (Test-Path (Join-Path $_.DirectoryName "requirements.txt")) -and
-              (Test-Path (Join-Path $_.DirectoryName "requirements-dev.txt")) -and
-              (Test-Path (Join-Path $_.DirectoryName "build.spec")) -and
-              (Test-Path (Join-Path $_.DirectoryName "build-onefile.spec")) -and
-              (Test-Path (Join-Path $_.DirectoryName "installer.iss"))
+          required = [
+              "version.json",
+              "requirements.txt",
+              "requirements-dev.txt",
+              "pyproject.toml",
+              "build.spec",
+              "build-onefile.spec",
+              "installer.iss",
+              "scripts/check_all.py",
+              "scripts/static_check.py",
+              "scripts/audit_scan.py",
+              "scripts/scope_check.py",
+              "scripts/make_version_info.py",
+              "scripts/make_update_manifest.py",
+              "scripts/validate_release.py",
+              "resources/update_config.json",
+          ]
+
+          try:
+              with zipfile.ZipFile(sys.argv[1]) as z:
+                  names = set(z.namelist())
+                  matches = []
+
+                  for name in names:
+                      if not name.endswith("/version.json"):
+                          continue
+
+                      root = name.rsplit("/", 1)[0] + "/"
+
+                      if not all(root + f in names for f in required):
+                          continue
+
+                      meta = json.loads(z.read(name).decode("utf-8-sig"))
+                      version = meta.get("version", "")
+
+                      if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+                          continue
+
+                      matches.append({
+                          "version": version,
+                          "root": root
+                      })
+
+                  if len(matches) == 1:
+                      print(json.dumps(matches[0]))
+                  else:
+                      print("{}")
+
+          except Exception:
+              print("{}")
+          '@
+
+          $candidates = @()
+
+          foreach ($zip in $zips) {
+            Write-Host "Inspecting: $($zip.Name)"
+
+            $result = & python -c $probe $zip.FullName
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to inspect ZIP: $($zip.Name)"
+            }
+
+            try {
+              $data = "$result" | ConvertFrom-Json
+            }
+            catch {
+              continue
+            }
+
+            if ($data.version) {
+              $candidates += [PSCustomObject]@{
+                File = $zip
+                Version = [version]$data.version
+                Root = $data.root
+              }
+
+              Write-Host "Valid project version: $($data.version)"
+            }
+            else {
+              Write-Host "Skipping unrelated ZIP: $($zip.Name)"
+            }
+          }
+
+          if ($candidates.Count -eq 0) {
+            throw "No valid OpenWrt Universal Flasher ZIP found."
+          }
+
+          $ordered = @($candidates | Sort-Object Version -Descending)
+
+          $selected = $ordered[0]
+
+          $duplicates = @(
+            $candidates | Where-Object {
+              $_.Version -eq $selected.Version
             }
           )
 
-          if ($projects.Count -ne 1) {
-            throw "Could not uniquely identify the project root."
+          if ($duplicates.Count -gt 1) {
+            throw "Multiple ZIP files contain version $($selected.Version). Keep only one ZIP for each version."
           }
 
-          $project = $projects[0].DirectoryName
+          Write-Host "================================"
+          Write-Host "SELECTED VERSION: $($selected.Version)"
+          Write-Host "SELECTED ZIP: $($selected.File.Name)"
+          Write-Host "================================"
 
-          "PROJECT_DIR=$project" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Path "_source" -Force | Out-Null
 
-          Write-Host "Project found: $project"
+          Expand-Archive `
+            -LiteralPath $selected.File.FullName `
+            -DestinationPath "_source" `
+            -Force
 
-          $version = Get-Content (Join-Path $project "version.json") -Raw |
-            ConvertFrom-Json
+          $relativeRoot = $selected.Root.TrimEnd('/') -replace '/', '\'
+          $project = Join-Path "_source" $relativeRoot
 
-          Write-Host "Project version: $($version.version)"
+          if (-not (Test-Path (Join-Path $project "version.json"))) {
+            throw "Extracted project validation failed."
+          }
+
+          "PROJECT_DIR=$((Resolve-Path $project).Path)" >> $env:GITHUB_ENV
+          "APP_VERSION=$($selected.Version)" >> $env:GITHUB_ENV
 
       - name: Install Python dependencies
         shell: pwsh
@@ -77,7 +176,7 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Dependency installation failed"
+            throw "Dependency installation failed."
           }
 
       - name: Configure update repository
@@ -85,12 +184,10 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $repo = "${{ github.repository }}"
-
-          python -c "import json,sys; p='resources/update_config.json'; c=json.load(open(p,encoding='utf-8')); c['repo']=sys.argv[1]; json.dump(c,open(p,'w',encoding='utf-8'),indent=2)" "$repo"
+          python -c "import json,sys; p='resources/update_config.json'; c=json.load(open(p,encoding='utf-8')); c['repo']=sys.argv[1]; json.dump(c,open(p,'w',encoding='utf-8'),indent=2)" "${{ github.repository }}"
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Update repository configuration failed"
+            throw "Update repository configuration failed."
           }
 
       - name: Ruff lint
@@ -101,7 +198,7 @@ jobs:
           ruff check .
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Ruff lint failed"
+            throw "Ruff lint failed."
           }
 
       - name: Dependency security audit
@@ -112,7 +209,7 @@ jobs:
           pip-audit -r requirements.txt
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Dependency security audit failed"
+            throw "Dependency audit failed."
           }
 
       - name: Release gate
@@ -123,7 +220,7 @@ jobs:
           python scripts/check_all.py
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Release gate failed"
+            throw "Release gate failed."
           }
 
       - name: Static analysis
@@ -133,17 +230,17 @@ jobs:
 
           python scripts/static_check.py
           if ($LASTEXITCODE -ne 0) {
-            throw "Static check failed"
+            throw "Static check failed."
           }
 
           python scripts/audit_scan.py
           if ($LASTEXITCODE -ne 0) {
-            throw "Security audit scan failed"
+            throw "Audit scan failed."
           }
 
           python scripts/scope_check.py
           if ($LASTEXITCODE -ne 0) {
-            throw "Scope check failed"
+            throw "Scope check failed."
           }
 
       - name: Run complete unit tests
@@ -156,7 +253,7 @@ jobs:
           python -W error::ResourceWarning -m unittest discover -s tests -t . -v
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Unit tests failed"
+            throw "Unit tests failed."
           }
 
       - name: Windows DPAPI tests
@@ -167,7 +264,7 @@ jobs:
           python -m unittest tests.test_v3_connection.CredentialTests -v
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Windows DPAPI tests failed"
+            throw "Windows DPAPI tests failed."
           }
 
       - name: Install Inno Setup
@@ -180,7 +277,7 @@ jobs:
           }
 
           if (-not (Test-Path $iscc)) {
-            throw "Inno Setup installation failed"
+            throw "Inno Setup installation failed."
           }
 
       - name: Generate version information
@@ -191,7 +288,7 @@ jobs:
           python scripts/make_version_info.py
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Version information generation failed"
+            throw "Version information generation failed."
           }
 
       - name: Build portable application
@@ -199,14 +296,14 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          python -m PyInstaller build.spec --noconfirm --clean
+          python -m PyInstaller build.spec --noconfirm
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Portable build failed"
+            throw "Portable build failed."
           }
 
           if (-not (Test-Path "dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe")) {
-            throw "Portable executable missing"
+            throw "Portable executable missing."
           }
 
       - name: Build standalone executable
@@ -214,16 +311,16 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          python -m PyInstaller build-onefile.spec --noconfirm --clean
+          python -m PyInstaller build-onefile.spec --noconfirm
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Standalone build failed"
+            throw "Standalone build failed."
           }
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $exe = "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION.exe"
 
-          if (-not (Test-Path "dist\OpenWrt-Universal-Flasher-$v.exe")) {
-            throw "Standalone executable missing"
+          if (-not (Test-Path $exe)) {
+            throw "Standalone executable missing."
           }
 
       - name: Build Windows installer
@@ -231,20 +328,18 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
-
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 
-          & $iscc "/DAppVersion=$v" installer.iss
+          & $iscc "/DAppVersion=$env:APP_VERSION" installer.iss
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup compilation failed"
+            throw "Installer compilation failed."
           }
 
-          $setup = "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+          $setup = "dist\installer\OpenWrt-Universal-Flasher-$env:APP_VERSION-Setup.exe"
 
           if (-not (Test-Path $setup)) {
-            throw "Installer executable missing"
+            throw "Installer executable missing."
           }
 
       - name: Create portable ZIP
@@ -252,22 +347,20 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
-
           $source = "dist\OpenWrtUniversalFlasher"
-          $output = "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+          $output = "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION-Portable.zip"
 
-          if (-not (Test-Path $source)) {
-            throw "Portable directory missing"
-          }
-
-          Compress-Archive -Path "$source\*" -DestinationPath $output -CompressionLevel Optimal -Force
+          Compress-Archive `
+            -Path "$source\*" `
+            -DestinationPath $output `
+            -CompressionLevel Optimal `
+            -Force
 
           if (-not (Test-Path $output)) {
-            throw "Portable ZIP creation failed"
+            throw "Portable ZIP creation failed."
           }
 
-      - name: Smoke test portable application
+      - name: Test portable application
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
@@ -276,7 +369,7 @@ jobs:
 
           $p = Start-Process $exe -PassThru
 
-          Start-Sleep -Seconds 10
+          Start-Sleep -Seconds 8
 
           if ($p.HasExited) {
             throw "Portable application failed to start. Exit code: $($p.ExitCode)"
@@ -289,39 +382,41 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
-
-          $setup = "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
+          $setup = "dist\installer\OpenWrt-Universal-Flasher-$env:APP_VERSION-Setup.exe"
 
           $dir = Join-Path $env:RUNNER_TEMP "owuf-install"
 
-          Start-Process $setup -ArgumentList @(
+          $p = Start-Process $setup -ArgumentList @(
             "/VERYSILENT",
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/DIR=$dir"
-          ) -Wait
+          ) -Wait -PassThru
+
+          if ($p.ExitCode -ne 0) {
+            throw "Installer failed: $($p.ExitCode)"
+          }
 
           $installed = Join-Path $dir "OpenWrtUniversalFlasher.exe"
 
           if (-not (Test-Path $installed)) {
-            throw "Installed executable missing"
+            throw "Installed executable missing."
           }
 
-          $p = Start-Process $installed -PassThru
+          $app = Start-Process $installed -PassThru
 
           Start-Sleep -Seconds 8
 
-          if ($p.HasExited) {
-            throw "Installed application failed to start"
+          if ($app.HasExited) {
+            throw "Installed application failed to start."
           }
 
-          Stop-Process -Id $p.Id -Force
+          Stop-Process -Id $app.Id -Force
 
           $uninstaller = Join-Path $dir "unins000.exe"
 
           if (-not (Test-Path $uninstaller)) {
-            throw "Uninstaller missing"
+            throw "Uninstaller missing."
           }
 
           Start-Process $uninstaller -ArgumentList @(
@@ -331,17 +426,15 @@ jobs:
           ) -Wait
 
           if (Test-Path $installed) {
-            throw "Uninstallation validation failed"
+            throw "Uninstallation validation failed."
           }
 
-      - name: Smoke test standalone executable
+      - name: Test standalone executable
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
-
-          $exe = "dist\OpenWrt-Universal-Flasher-$v.exe"
+          $exe = "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION.exe"
 
           $p = Start-Process $exe -PassThru
 
@@ -358,18 +451,15 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $repo = "${{ github.repository }}"
+          $installer = Get-Item "dist\installer\OpenWrt-Universal-Flasher-$env:APP_VERSION-Setup.exe"
 
-          $installer = Get-Item "dist\installer\*-Setup.exe"
-
-          if (-not $installer) {
-            throw "Installer not found"
-          }
-
-          python scripts/make_update_manifest.py $installer.FullName $repo dist/latest.json
+          python scripts/make_update_manifest.py `
+            $installer.FullName `
+            "${{ github.repository }}" `
+            dist/latest.json
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Update manifest generation failed"
+            throw "Update manifest generation failed."
           }
 
       - name: Generate SHA256 checksums
@@ -377,7 +467,7 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $v = $env:APP_VERSION
 
           $files = @(
             "dist\installer\OpenWrt-Universal-Flasher-$v-Setup.exe"
@@ -385,14 +475,13 @@ jobs:
             "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
           )
 
-          foreach ($file in $files) {
-            if (-not (Test-Path $file)) {
-              throw "Missing release file: $file"
-            }
-          }
-
           $lines = foreach ($file in $files) {
+            if (-not (Test-Path $file)) {
+              throw "Missing artifact: $file"
+            }
+
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+
             "$hash  $([System.IO.Path]::GetFileName($file))"
           }
 
@@ -406,7 +495,7 @@ jobs:
           python scripts/validate_release.py dist
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Release artifact validation failed"
+            throw "Release validation failed."
           }
 
       - name: Publish GitHub release
@@ -416,7 +505,7 @@ jobs:
         run: |
           Set-Location $env:PROJECT_DIR
 
-          $v = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $v = $env:APP_VERSION
           $tag = "v$v"
 
           $files = @(
@@ -429,35 +518,37 @@ jobs:
 
           foreach ($file in $files) {
             if (-not (Test-Path $file)) {
-              throw "Release file missing: $file"
+              throw "Missing release artifact: $file"
             }
           }
 
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
 
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $files --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag $files `
+              --repo $env:GITHUB_REPOSITORY `
+              --clobber
           }
           else {
             gh release create $tag $files `
               --repo $env:GITHUB_REPOSITORY `
               --title "OpenWrt Universal Flasher $v" `
-              --notes "Windows x64 release. See SHA256SUMS.txt for SHA256 verification."
+              --notes "Windows x64 release. See SHA256SUMS.txt for verification."
           }
 
           if ($LASTEXITCODE -ne 0) {
-            throw "GitHub release publishing failed"
+            throw "GitHub release publishing failed."
           }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWrt-Universal-Flasher-Windows-${{ github.run_number }}
+          name: OpenWrt-Universal-Flasher-${{ env.APP_VERSION }}-${{ github.run_number }}
           path: |
-            ${{ env.PROJECT_DIR }}/dist/installer/*.exe
-            ${{ env.PROJECT_DIR }}/dist/OpenWrt-Universal-Flasher-*.exe
-            ${{ env.PROJECT_DIR }}/dist/OpenWrt-Universal-Flasher-*.zip
-            ${{ env.PROJECT_DIR }}/dist/latest.json
-            ${{ env.PROJECT_DIR }}/dist/SHA256SUMS.txt
+            _source/**/dist/installer/*.exe
+            _source/**/dist/OpenWrt-Universal-Flasher-*.exe
+            _source/**/dist/OpenWrt-Universal-Flasher-*.zip
+            _source/**/dist/latest.json
+            _source/**/dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
