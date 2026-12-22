@@ -163,4 +163,3 @@ jobs:
             src/dist/*.zip
             src/dist/latest.json
             src/dist/SHA256SUMS.txt
-
