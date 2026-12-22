@@ -1,1 +1,166 @@
+name: Build from ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      CERT_PW: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: src
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract source ZIP
+        working-directory: .
+        run: |
+          $zips = @(Get-ChildItem -File -Filter *.zip)
+          if ($zips.Count -ne 1) { throw "repo root must contain exactly 1 zip, found $($zips.Count)" }
+          Write-Host "Using $($zips[0].Name)"
+          Expand-Archive -Path $zips[0].FullName -DestinationPath _extract -Force
+          $ver = Get-ChildItem _extract -Recurse -Depth 2 -Filter version.json | Select-Object -First 1
+          if (-not $ver) { throw "version.json not found inside the zip" }
+          Move-Item -LiteralPath $ver.DirectoryName -Destination src
+          if (-not (Test-Path src/app/__init__.py)) { New-Item src/app/__init__.py -ItemType File | Out-Null }
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: src/requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Dependency audit
+        run: pip-audit -r requirements.txt
+
+      - name: Release gate check
+        run: python scripts/check_all.py
+
+      - name: Static check
+        run: python scripts/static_check.py
+
+      - name: Audit scan
+        run: python scripts/audit_scan.py
+
+      - name: Scope check
+        run: python scripts/scope_check.py
+
+      - name: Unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -W error::ResourceWarning -m unittest discover -s tests -t . -v
+
+      - name: Windows DPAPI test
+        run: python -m unittest tests.test_v3_connection.CredentialTests -v
+
+      - name: Ensure Inno Setup
+        run: |
+          function Find-Iscc { Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $iscc = Find-Iscc
+          if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = Find-Iscc }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          "ISCC=$($iscc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Package (folder, one-file, installer, portable)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/make_version_info.py
+          python -m PyInstaller build.spec --noconfirm
+          python -m PyInstaller build-onefile.spec --noconfirm
+          $v = (Get-Content version.json | ConvertFrom-Json).version
+          "APP_VERSION=$v" >> $env:GITHUB_ENV
+          & $env:ISCC "/DAppVersion=$v" installer.iss
+          Compress-Archive -Path dist\OpenWrtUniversalFlasher\* -DestinationPath "dist\OpenWrt-Universal-Flasher-$v-Portable.zip"
+
+      - name: Sign (only if certificate secrets exist)
+        id: sign
+        run: |
+          if (-not $env:CERT_B64) { "signed=false" >> $env:GITHUB_OUTPUT; Write-Host "No certificate: build is UNSIGNED"; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_B64))
+          $st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object FullName -like "*x64*" | Select-Object -Last 1).FullName
+          try {
+            $files = @(Get-ChildItem dist\installer\*.exe) + @(Get-Item dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe) + @(Get-Item "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION.exe")
+            foreach ($f in $files) {
+              & $st sign /f $pfx /p $env:CERT_PW /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f.FullName
+              if ($LASTEXITCODE) { throw "signing failed: $($f.Name)" }
+              & $st verify /pa $f.FullName
+              if ($LASTEXITCODE) { throw "verification failed: $($f.Name)" }
+            }
+          } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
+          "signed=true" >> $env:GITHUB_OUTPUT
+
+      - name: Rebuild portable zip after signing
+        if: steps.sign.outputs.signed == 'true'
+        run: |
+          $zip = "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION-Portable.zip"
+          Remove-Item $zip
+          Compress-Archive -Path dist\OpenWrtUniversalFlasher\* -DestinationPath $zip
+
+      - name: Smoke test executable
+        run: |
+          $p = Start-Process dist\OpenWrtUniversalFlasher\OpenWrtUniversalFlasher.exe -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { throw "application exited during startup (code $($p.ExitCode))" }
+          Stop-Process $p -Force
+
+      - name: Installer install / launch / uninstall test
+        run: |
+          $setup = Get-ChildItem dist\installer\*-Setup.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP "owuf-install"
+          Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait
+          if (-not (Test-Path "$dir\OpenWrtUniversalFlasher.exe")) { throw "installed executable missing" }
+          $p = Start-Process "$dir\OpenWrtUniversalFlasher.exe" -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { throw "installed app exited during startup (code $($p.ExitCode))" }
+          Stop-Process $p -Force
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\OpenWrtUniversalFlasher.exe") { throw "uninstall left the executable behind" }
+
+      - name: Smoke test one-file executable
+        run: |
+          $p = Start-Process "dist\OpenWrt-Universal-Flasher-$env:APP_VERSION.exe" -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "one-file exe exited during startup (code $($p.ExitCode))" }
+          Stop-Process $p -Force
+
+      - name: Checksums and update manifest
+        run: |
+          python scripts/make_update_manifest.py (Get-Item dist\installer\*.exe).FullName "${{ github.repository }}" dist\latest.json
+          Get-ChildItem dist\installer\*.exe, dist\OpenWrt-Universal-Flasher-*.exe, dist\*.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content dist\SHA256SUMS.txt
+
+      - name: Validate release artifacts
+        run: python scripts/validate_release.py dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-build-${{ env.APP_VERSION }}
+          if-no-files-found: error
+          path: |
+            src/dist/installer/*.exe
+            src/dist/OpenWrt-Universal-Flasher-*.exe
+            src/dist/*.zip
+            src/dist/latest.json
+            src/dist/SHA256SUMS.txt
 
