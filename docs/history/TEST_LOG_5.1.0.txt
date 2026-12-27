@@ -1,0 +1,33 @@
+............................................................database snapshot v0001-23.05.5 rejected: checksum mismatch (file modified or corrupted)
+database snapshot v0001-23.05.5 rejected: checksum mismatch (file modified or corrupted)
+..database snapshot v0002-24.10.0 rejected: checksum mismatch (file modified or corrupted)
+active database damaged; using older snapshot v0001-23.05.5
+......database state unreadable (Expecting property name enclosed in double quotes: line 1 column 2 (char 1)); rebuilding from snapshot directories
+...........missing translation key: no.such.key
+......................................................................................ssss........ssssssssssssss...........................................................................................................database state unreadable (expected a JSON object, found NoneType); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found NoneType); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found list); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found list); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found int); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found int); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found str); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found str); rebuilding from snapshot directories
+..............................................................................Exception ignored in: <socket.socket [closed] fd=5, family=2, type=1, proto=6>
+Traceback (most recent call last):
+  File "/opt/pyenv/versions/3.12.16/lib/python3.12/http/client.py", line 906, in __init__
+    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+
+ResourceWarning: unclosed <socket.socket [closed] fd=5, family=2, type=1, proto=6>
+.......hardware reference unavailable: [Errno 2] No such file or directory: '/nonexistent'
+.........................s...............................................................................................................................................
+----------------------------------------------------------------------
+Ran 552 tests in 33.893s
+
+OK (skipped=19)
+scanned 144 modules; findings not covered by a written allowance: 0
+/tmp/tmp1dhhjvxf/out/OpenWrt-Universal-Flasher-9.9.9-Final.zip  6 files  sha256=ff6ee59aa9b5864487361d58385cb24933eb895f340aab69f87454db252cbc50
+/tmp/tmpbqzd59m8/out/OpenWrt-Universal-Flasher-9.9.9-Final.zip  5 files  sha256=facfe607c8d32aff0d63126b938aadcd0e547defad95e0292192cb1192ff76d3
+/tmp/tmpepm9_lpr/out/OpenWrt-Universal-Flasher-9.9.9-INCOMPLETE-SNAPSHOT.zip  5 files  sha256=818a13eb57552bcd65163017da31b9a057f207a32e8a8ff06bd06111fbd1b92b
+36 missing strings written to /tmp/tmpzca2r_dw/t.csv
+REJECTED row 2: nav.dashboard: placeholders must be exactly []
+nothing imported: fix the rejected rows first

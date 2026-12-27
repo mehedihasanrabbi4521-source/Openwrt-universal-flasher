@@ -1,0 +1,33 @@
+............................................................database snapshot v0001-23.05.5 rejected: checksum mismatch (file modified or corrupted)
+database snapshot v0001-23.05.5 rejected: checksum mismatch (file modified or corrupted)
+..database snapshot v0002-24.10.0 rejected: checksum mismatch (file modified or corrupted)
+active database damaged; using older snapshot v0001-23.05.5
+......database state unreadable (Expecting property name enclosed in double quotes: line 1 column 2 (char 1)); rebuilding from snapshot directories
+...........missing translation key: no.such.key
+......................................................................................ssss........ssssssssssssss.....................scanned 141 modules; findings not covered by a written allowance: 0
+...................................................................../tmp/tmpw20dwyd2/out/OpenWrt-Universal-Flasher-9.9.9-Final.zip  6 files  sha256=0a84cf3dfc071124a7cbedc07f78745a29d58e554a634f86deb9c6c8fa7cc0cb
+./tmp/tmpkx4gk8uj/out/OpenWrt-Universal-Flasher-9.9.9-Final.zip  5 files  sha256=cf4bde25a9834d6fc2905ffced5f4ec2c39d97d1c3c837782e5dd3a4369ff89d
+../tmp/tmp4o8e4cz0/out/OpenWrt-Universal-Flasher-9.9.9-INCOMPLETE-SNAPSHOT.zip  5 files  sha256=84274fffaecfead0a7ad88a02a26c1940594b6f1097e3b124a4802955fe31e62
+..............database state unreadable (expected a JSON object, found NoneType); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found NoneType); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found list); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found list); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found int); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found int); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found str); rebuilding from snapshot directories
+database state unreadable (expected a JSON object, found str); rebuilding from snapshot directories
+.....................................36 missing strings written to /tmp/tmp5eu8ae0w/t.csv
+REJECTED row 2: nav.dashboard: placeholders must be exactly []
+nothing imported: fix the rejected rows first
+........................................../usr/lib/python3.12/threading.py:1354: ResourceWarning: unclosed <socket.socket [closed] fd=5, family=2, type=1, proto=6>
+  def _make_invoke_excepthook():
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+......hardware reference unavailable: [Errno 2] No such file or directory: '/nonexistent'
+.........................s........................................................................................................../home/claude/w/tests/test_v504_probes.py:24: ResourceWarning: unclosed file <_io.TextIOWrapper name='/tmp/tmpowek1ea8/r.csv' mode='r' encoding='utf-8-sig'>
+  row = list(csv.DictReader(p.open(encoding="utf-8-sig")))[0]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+...............
+----------------------------------------------------------------------
+Ran 530 tests in 29.051s
+
+OK (skipped=19)
