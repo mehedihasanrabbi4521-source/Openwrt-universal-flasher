@@ -1,0 +1,9 @@
+# Hanyang — 1 models / 1টি মডেল
+
+[All brands / সব ব্র্যান্ড](../README.md)
+
+Match the model **and** hardware version on the sticker. / স্টিকারের মডেল **ও** হার্ডওয়্যার ভার্সন মিলান।
+
+| Router | Level | Install route | Guide |
+|---|---|---|---|
+| Hanyang HYC-G920 | Guided | ⚠ Serial may be needed | [English](../en/hanyang/hanyang-hyc-g920.md) · [বাংলা](../bn/hanyang/hanyang-hyc-g920.md) |

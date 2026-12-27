@@ -12,7 +12,7 @@
 <img src="https://img.shields.io/badge/PLATFORM-Windows_10_%7C_11-2563EB?style=for-the-badge" alt="Windows 10 and 11">
 <img src="https://img.shields.io/badge/STATUS-Pre--release-F59E0B?style=for-the-badge" alt="Pre-release">
 
-[Features](#-features) · [Install](#-how-to-install-on-windows) · [Quick Start](#-quick-start) · [Safety](#%EF%B8%8F-safety-and-limitations) · [FAQ](#-faq) · [বাংলা গাইড](docs/USER_GUIDE_BN.md)
+**[📚 Router Install Guides (532 models)](guides/README.md)** · [Features](#-features) · [Install](#-how-to-install-on-windows) · [Quick Start](#-quick-start) · [Safety](#%EF%B8%8F-safety-and-limitations) · [FAQ](#-faq) · [বাংলা গাইড](docs/USER_GUIDE_BN.md)
 
 </div>
 
@@ -23,6 +23,44 @@
 **Author:** Mehedi Hasan Rabbi · **Version:** 7.9.7 · Independent project, not affiliated with the OpenWrt project.
 
 > ⚠️ **Pre-release:** not tested on all routers. Use it at your own risk. A wrong flash can permanently brick a router.
+
+## 📚 Router Install Guides
+
+Step-by-step guides for **532 router models from 62 brands**, each in **English and বাংলা**.
+
+👉 **[Find your router](guides/README.md)** · [Full list on one page](guides/ALL_ROUTERS.md) · [All errors and fixes](guides/troubleshooting-en.md) · [সব ইরোর ও সমাধান](guides/troubleshooting-bn.md)
+
+| Install route (according to the app's data) | Models |
+|---|---|
+| ✅ LAN cable only | 455 |
+| ⚠️ Serial (USB-TTL) is or may be needed | 31 |
+| ⚠️ OpenWrt or SSH access needed first | 30 |
+| ⛔ No checked method, do not flash | 16 |
+
+In the app, 424 models are **One-button**, 101 are **Guided** and 7 are **Identify only**. None has been tested on real hardware by this project.
+
+<details>
+<summary><b>Popular brands</b></summary>
+
+| Brand | Models |
+|---|---|
+| [TP-Link](guides/brands/tp-link.md) | 100 |
+| [D-Link](guides/brands/d-link.md) | 54 |
+| [NETGEAR](guides/brands/netgear.md) | 50 |
+| [Linksys](guides/brands/linksys.md) | 28 |
+| [Xiaomi](guides/brands/xiaomi.md) | 27 |
+| [Cudy](guides/brands/cudy.md) | 25 |
+| [ASUS](guides/brands/asus.md) | 22 |
+| [ELECOM](guides/brands/elecom.md) | 22 |
+| [GL.iNet](guides/brands/gl-inet.md) | 20 |
+| [I-O DATA](guides/brands/i-o-data.md) | 17 |
+| [Buffalo](guides/brands/buffalo.md) | 16 |
+| [ipTIME](guides/brands/iptime.md) | 15 |
+
+[All 62 brands →](guides/README.md)
+</details>
+
+**বাংলা:** আপনার রাউটারের স্টিকারে মডেল ও ভার্সন দেখুন, তারপর [গাইড তালিকা](guides/README.md) থেকে ব্র্যান্ড খুলে **বাংলা** লিংকে চাপুন।
 
 ## 🔄 How It Works
 
@@ -66,14 +104,31 @@
 4. Back up your settings where possible.
 5. Follow the steps shown. Keep power and cable connected while flashing.
 
+Need model-specific help? Open [your router's guide](guides/README.md).
+
 ## 🛡️ Safety and Limitations
 
 - Flashing is blocked if a critical preflight check fails.
-- No verified device profiles ship yet. Installing from stock firmware is **guided**, not automatic.
+- No hardware-verified device profiles ship yet. The app automates many install steps, but no model's procedure is confirmed on a real router.
 - Automatic sysupgrade needs an Ethernet connection, SSH key login and passing checks.
 - Real router flashing has **not been hardware-tested**. See the [hardware test checklist](docs/hardware-test-checklist.md) and [known limitations](docs/known-limitations.md).
 
+## 🧯 Common Problems
+
+| Problem | Fix |
+|---|---|
+| Router page does not open | Use a LAN port, turn Wi-Fi and VPN off, set the PC IP to automatic |
+| Stock page rejects the file | Stop. Check model and hardware revision; never force another file |
+| Router never asks for the TFTP file | Check PC IP and file name, allow the app in the firewall, repeat the Reset timing |
+| Checksum mismatch | Delete the file and download again |
+| Router does not come back | Wait 10 minutes, then follow the Recovery section of your router's guide |
+
+Full list: [English](guides/troubleshooting-en.md) · [বাংলা](guides/troubleshooting-bn.md)
+
 ## ❓ FAQ
+
+**Is my router supported?**
+Search the [router list](guides/ALL_ROUTERS.md) and match the hardware revision.
 
 **Can it flash any router?**
 No. The router must be supported by OpenWrt, and support in this app varies by model and revision.
