@@ -10,7 +10,13 @@
 
 <a href="https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases/tag/v7.9.7"><img src="https://img.shields.io/badge/DOWNLOAD-v7.9.7-16A34A?style=for-the-badge" alt="Download v7.9.7"></a>
 <img src="https://img.shields.io/badge/PLATFORM-Windows_10_%7C_11-2563EB?style=for-the-badge" alt="Windows 10 and 11">
-<img src="https://img.shields.io/badge/STATUS-Pre--release-F59E0B?style=for-the-badge" alt="Pre-release">
+<img src="https://img.shields.io/badge/ROUTER_GUIDES-532_models-F59E0B?style=for-the-badge" alt="532 router install guides">
+<a href="https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases"><img src="https://img.shields.io/github/downloads/mehedihasanrabbi4521-source/Openwrt-universal-flasher/total?style=for-the-badge&color=7C3AED" alt="Total downloads"></a>
+<a href="https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/stargazers"><img src="https://img.shields.io/github/stars/mehedihasanrabbi4521-source/Openwrt-universal-flasher?style=for-the-badge&color=DB2777" alt="GitHub stars"></a>
+
+<table><tr><td align="center">🔍<br><b>Identify</b></td><td align="center">⬇️<br><b>Download</b></td><td align="center">✅<br><b>Verify</b></td><td align="center">💾<br><b>Back up</b></td><td align="center">⚡<br><b>Flash</b></td><td align="center">🧯<br><b>Recover</b></td></tr></table>
+
+**[📱 OpenWrt Control Center for Android](https://github.com/mehedihasanrabbi4521-source/OPenWrt-)**
 
 **[📚 Router Install Guides (532 models)](guides/README.md)** · [Features](#-features) · [Install](#-how-to-install-on-windows) · [Quick Start](#-quick-start) · [Safety](#%EF%B8%8F-safety-and-limitations) · [FAQ](#-faq) · [বাংলা গাইড](docs/USER_GUIDE_BN.md)
 
@@ -22,7 +28,7 @@
 
 **Author:** Mehedi Hasan Rabbi · **Version:** 7.9.7 · Independent project, not affiliated with the OpenWrt project.
 
-> ⚠️ **Pre-release:** not tested on all routers. Use it at your own risk. A wrong flash can permanently brick a router.
+> ⚠️ **Use with care:** not tested on all routers. Use it at your own risk. A wrong flash can permanently brick a router.
 
 ## 📚 Router Install Guides
 
@@ -141,11 +147,21 @@ This is a Windows app. To manage an OpenWrt router from Android, use OpenWrt Con
 
 ## 📱 Companion App: OpenWrt Control Center (Android)
 
-Manage Wi-Fi, devices, hotspot, VPN and speed tests after OpenWrt is installed.
+[![OpenWrt Control Center Android app for OpenWrt router management](https://raw.githubusercontent.com/mehedihasanrabbi4521-source/OPenWrt-/HEAD/assets/social-preview.png)](https://github.com/mehedihasanrabbi4521-source/OPenWrt-)
 
-- [Download the Android app (v6.5.3)](https://github.com/mehedihasanrabbi4521-source/OPenWrt-/releases/tag/v6.5.3)
-- [Official website](https://mehedihasanrabbi4521-source.github.io/OPenWrt-/)
-- [Source code](https://github.com/mehedihasanrabbi4521-source/OPenWrt-)
+After installing OpenWrt, manage your router from your phone with **[OpenWrt Control Center](https://github.com/mehedihasanrabbi4521-source/OPenWrt-)**: Wi-Fi, connected devices, speed test, VPN, firewall and hotspot vouchers.
+
+```mermaid
+flowchart LR
+    A["💻 Universal Flasher<br>Install OpenWrt"] --> B["📡 OpenWrt router"] --> C["📱 Control Center<br>Manage from Android"]
+    style A fill:#2563eb,color:#fff
+    style B fill:#059669,color:#fff
+    style C fill:#7c3aed,color:#fff
+```
+
+- ⬇️ [Download the latest Android app](https://github.com/mehedihasanrabbi4521-source/OPenWrt-/releases/latest)
+- 🌐 [Official website](https://mehedihasanrabbi4521-source.github.io/OPenWrt-/)
+- 💻 [Source code](https://github.com/mehedihasanrabbi4521-source/OPenWrt-)
 
 ## 🔧 Build from Source
 
