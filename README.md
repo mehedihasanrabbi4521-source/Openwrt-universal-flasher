@@ -8,7 +8,7 @@
 
 *Identify. Verify. Flash with care.*
 
-<a href="https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases/tag/v7.9.7"><img src="https://img.shields.io/badge/DOWNLOAD-v7.9.7-16A34A?style=for-the-badge" alt="Download v7.9.7"></a>
+<a href="https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases/latest"><img src="https://img.shields.io/github/v/release/mehedihasanrabbi4521-source/Openwrt-universal-flasher?style=for-the-badge&label=DOWNLOAD&color=16A34A" alt="Download the latest version"></a>
 <img src="https://img.shields.io/badge/PLATFORM-Windows_10_%7C_11-2563EB?style=for-the-badge" alt="Windows 10 and 11">
 <img src="https://img.shields.io/badge/ROUTER_GUIDES-532_models-F59E0B?style=for-the-badge" alt="532 router install guides">
 <a href="https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases"><img src="https://img.shields.io/github/downloads/mehedihasanrabbi4521-source/Openwrt-universal-flasher/total?style=for-the-badge&color=7C3AED" alt="Total downloads"></a>
@@ -94,7 +94,7 @@ In the app, 424 models are **One-button**, 101 are **Guided** and 7 are **Identi
 
 ## 📥 How to Install on Windows
 
-1. Open the [release page](https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases/tag/v7.9.7) and expand **Assets**.
+1. Open the [release page](https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases/latest) and expand **Assets**.
 2. Download `OpenWrt-Universal-Flasher-7.9.7-Setup.exe`.
 3. Optionally verify it against `SHA256SUMS.txt`: `Get-FileHash <file> -Algorithm SHA256`
 4. Run the installer and allow administrator permission.
