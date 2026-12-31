@@ -26,7 +26,7 @@
 
 **OpenWrt Universal Flasher** is a Windows app for identifying your router, finding **official OpenWrt firmware**, and managing installation, upgrade, downgrade, backup and recovery. It is built around one rule: **router safety before convenience**.
 
-**Author:** Mehedi Hasan Rabbi · **Version:** 7.9.7 · Independent project, not affiliated with the OpenWrt project.
+**Author:** Mehedi Hasan Rabbi · **Version:** 7.9.8 · Independent project, not affiliated with the OpenWrt project.
 
 > ⚠️ **Use with care:** not tested on all routers. Use it at your own risk. A wrong flash can permanently brick a router.
 
@@ -95,12 +95,12 @@ In the app, 424 models are **One-button**, 101 are **Guided** and 7 are **Identi
 ## 📥 How to Install on Windows
 
 1. Open the [release page](https://github.com/mehedihasanrabbi4521-source/Openwrt-universal-flasher/releases/latest) and expand **Assets**.
-2. Download `OpenWrt-Universal-Flasher-7.9.7-Setup.exe`.
+2. Download `OpenWrt-Universal-Flasher-7.9.8-Setup.exe`.
 3. Optionally verify it against `SHA256SUMS.txt`: `Get-FileHash <file> -Algorithm SHA256`
 4. Run the installer and allow administrator permission.
 5. Unsigned builds may trigger SmartScreen. After checking the source, choose **More info → Run anyway**.
 
-**Portable:** extract `OpenWrt-Universal-Flasher-7.9.7-Portable.zip` and run `OpenWrtUniversalFlasher.exe`.
+**Portable:** extract `OpenWrt-Universal-Flasher-7.9.8-Portable.zip` and run `OpenWrtUniversalFlasher.exe`.
 
 ## 🚀 Quick Start
 
